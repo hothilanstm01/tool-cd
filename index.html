@@ -75,9 +75,6 @@
   .bcct-btn:disabled{opacity:0.4;cursor:wait}
   .bcct-bar .btn-clear{margin-top:0;padding:9px 12px}
   .success-box{margin-bottom:16px;padding:14px 18px;background:rgba(127,221,154,0.1);border:1px solid rgba(127,221,154,0.45);border-radius:10px;color:var(--green);font-size:13px;font-weight:600;line-height:1.7;white-space:pre-wrap}
-  .pass-box{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:16px;padding:14px 18px;background:var(--bg3);border:1px solid rgba(240,192,96,0.35);border-radius:10px}
-  .pass-box .pass-text{width:100%;font-size:12px;color:var(--yellow);line-height:1.6}
-  .pass-box input{flex:1;min-width:180px;padding:9px 12px;background:var(--bg2);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:13px}
 </style>
 </head>
 <body>
@@ -97,20 +94,9 @@
     </div>
     <input type="file" id="bcctInput" accept=".xlsx,.xls,.xlsm" style="display:none" multiple onchange="updateBcct(this)"/>
     <button class="bcct-btn" id="bcctBtn" onclick="document.getElementById('bcctInput').click()">⬆ Import Excel BCCT</button>
-    <button class="btn-clear" id="bcctClear" style="display:none" onclick="clearBcct()">✕ Xóa data BCCT trên máy này</button>
+    <button class="btn-clear" id="bcctClear" style="display:none" onclick="clearBcct()">✕ Dùng lại dữ liệu gốc</button>
   </div>
   <div id="bcctSuccess" class="success-box" role="status" style="display:none"></div>
-  <form id="exportForm" class="pass-box" style="display:none" onsubmit="exportBcctJson(event)">
-    <div class="pass-text" id="exportText">🔒 Muốn máy khác dùng chung: đặt mật khẩu (từ 12 ký tự) rồi tải file bcct.json đã mã hóa.</div>
-    <input type="password" id="exportPass" placeholder="Mật khẩu" autocomplete="new-password"/>
-    <input type="password" id="exportPass2" placeholder="Nhập lại mật khẩu" autocomplete="new-password"/>
-    <button type="submit" class="bcct-btn">⬇ Tải bcct.json</button>
-  </form>
-  <form id="unlockForm" class="pass-box" style="display:none" onsubmit="unlockBcct(event)">
-    <div class="pass-text" id="unlockText">🔒 Có dữ liệu BCCT dùng chung mới. Nhập mật khẩu để mở.</div>
-    <input type="password" id="unlockPass" placeholder="Mật khẩu" autocomplete="current-password"/>
-    <button type="submit" class="bcct-btn">🔓 Mở khóa</button>
-  </form>
   <div class="upload-grid">
     <div class="drop-zone inv-zone" id="invZone" onclick="document.getElementById('invInput').click()">
       <input type="file" id="invInput" accept=".xlsx,.xls,.xlsm" style="display:none" multiple onchange="handleFile('inv',this)"/>
@@ -217,14 +203,9 @@ function resetAll() {
 });
 
 // ── BCCT cập nhật được ────────────────────────────────────────────────────────
-// BCCT (ở trên) là dữ liệu gốc, chỉ dùng khi chưa có dữ liệu import.
-// Dữ liệu import có 2 nguồn, bản nào mới hơn thì dùng:
-//   - bcct.json đặt cạnh index.html: dùng chung cho mọi máy, mã hóa AES-GCM bằng mật khẩu
-//   - bản import trên máy này (lưu trong trình duyệt)
+// BCCT (ở trên) là dữ liệu gốc, chỉ dùng khi chưa import. Đã import thì chỉ dùng file import mới nhất (lưu trong trình duyệt).
 const BCCT_STORE = 'bcctUpdates_v1';
-const BCCT_FILE = 'bcct.json';
 let bcctData = loadBcct();   // { updatedAt, items: [{ hs, name, type, date }] }
-let sharedBcct = null;       // bcct.json còn mã hóa: { updatedAt, salt, iv, data }
 
 function loadBcct() {
   try {
@@ -232,100 +213,6 @@ function loadBcct() {
     if (d && Array.isArray(d.items)) return d;
   } catch (e) {}
   return { updatedAt: null, items: [] };
-}
-
-// Trả về null khi không có file, sai định dạng, hoặc mở trang trực tiếp từ máy (file://)
-async function loadSharedBcct() {
-  try {
-    const res = await fetch(BCCT_FILE, { cache: 'no-store' });
-    if (!res.ok) return null;
-    const d = await res.json();
-    const ok = d && Number(d.updatedAt) && [d.salt, d.iv, d.data].every(v => typeof v === 'string');
-    return ok ? d : null;
-  } catch (e) { return null; }
-}
-
-async function initSharedBcct() {
-  sharedBcct = await loadSharedBcct();
-  showUnlock();
-}
-
-// Hỏi mật khẩu khi bcct.json mới hơn dữ liệu đang có trên máy
-function showUnlock() {
-  const need = !!sharedBcct && Number(sharedBcct.updatedAt) > (bcctData.updatedAt || 0);
-  document.getElementById('unlockForm').style.display = need ? 'flex' : 'none';
-}
-
-const toB64 = bytes => { let s = ''; for (const b of bytes) s += String.fromCharCode(b); return btoa(s); };
-const fromB64 = str => Uint8Array.from(atob(str), c => c.charCodeAt(0));
-
-async function bcctKey(password, salt) {
-  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password.normalize('NFC')), 'PBKDF2', false, ['deriveKey']);
-  return crypto.subtle.deriveKey({ name:'PBKDF2', salt, iterations:600000, hash:'SHA-256' }, base,
-                                 { name:'AES-GCM', length:256 }, false, ['encrypt','decrypt']);
-}
-
-async function encryptBcct(data, password) {
-  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
-  const plain = new TextEncoder().encode(JSON.stringify(data.items));
-  const cipher = await crypto.subtle.encrypt({ name:'AES-GCM', iv }, await bcctKey(password, salt), plain);
-  return { updatedAt: data.updatedAt, salt: toB64(salt), iv: toB64(iv), data: toB64(new Uint8Array(cipher)) };
-}
-
-// Sai mật khẩu hoặc file bị sửa thì báo lỗi
-async function decryptBcct(file, password) {
-  const key = await bcctKey(password, fromB64(file.salt));
-  const plain = await crypto.subtle.decrypt({ name:'AES-GCM', iv: fromB64(file.iv) }, key, fromB64(file.data));
-  return { updatedAt: Number(file.updatedAt), items: JSON.parse(new TextDecoder().decode(plain)) };
-}
-
-async function unlockBcct(e) {
-  e.preventDefault();
-  const input = document.getElementById('unlockPass');
-  const text = document.getElementById('unlockText');
-  text.textContent = 'Đang mở khóa…';
-  try {
-    const data = await decryptBcct(sharedBcct, input.value);
-    let note = '';
-    try { localStorage.setItem(BCCT_STORE, JSON.stringify(data)); }
-    catch (err) { note = '⚠ không lưu được vào trình duyệt, lần sau phải nhập lại mật khẩu'; }
-    bcctData = data;
-    input.value = '';
-    dropResults();
-    renderBcctStatus(note);
-    document.getElementById('exportForm').style.display = 'none';
-    document.getElementById('bcctSuccess').style.display = 'none';
-    text.textContent = '🔒 Có dữ liệu BCCT dùng chung mới. Nhập mật khẩu để mở.';
-    showUnlock();
-  } catch (err) {
-    text.textContent = '❌ Sai mật khẩu hoặc file bcct.json bị hỏng. Thử lại.';
-  }
-}
-
-async function exportBcctJson(e) {
-  e.preventDefault();
-  const a = document.getElementById('exportPass'), b = document.getElementById('exportPass2');
-  const text = document.getElementById('exportText');
-  if (a.value.length < 12)  { text.textContent = '❌ Mật khẩu phải từ 12 ký tự trở lên.'; return; }
-  if (a.value !== b.value)  { text.textContent = '❌ Hai lần nhập mật khẩu không giống nhau.'; return; }
-  text.textContent = 'Đang mã hóa…';
-  try {
-    downloadBcctJson(await encryptBcct(bcctData, a.value));
-    a.value = b.value = '';
-    text.textContent = '✅ Đã tải bcct.json (đã mã hóa). Đưa file này lên GitHub, đặt cạnh index.html. Mật khẩu gửi riêng cho người cần dùng.';
-  } catch (err) {
-    text.textContent = '❌ Không mã hóa được: ' + err.message;
-  }
-}
-
-function downloadBcctJson(data) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
-  a.download = BCCT_FILE;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 function normText(s) { return String(s).normalize('NFC').toUpperCase().replace(/\s+/g, ' ').trim(); }
@@ -389,10 +276,8 @@ function findBcct(desc) {
 
 function renderBcctStatus(note) {
   const n = bcctData.items.length;
-  const shared = n > 0 && !!sharedBcct && bcctData.updatedAt === Number(sharedBcct.updatedAt);
-  const text = !n ? 'Đang dùng dữ liệu gốc: ' + Object.keys(BCCT).length + ' mã hàng · Chưa import'
-    : 'Đang dùng ' + (shared ? 'dữ liệu chung (bcct.json)' : 'dữ liệu import trên máy này') + ': '
-      + n.toLocaleString('vi-VN') + ' dòng (cập nhật ' + new Date(bcctData.updatedAt).toLocaleString('vi-VN') + ')';
+  const text = n ? 'Đang dùng dữ liệu đã import: ' + n.toLocaleString('vi-VN') + ' dòng (lúc ' + new Date(bcctData.updatedAt).toLocaleString('vi-VN') + ')'
+                 : 'Đang dùng dữ liệu gốc: ' + Object.keys(BCCT).length + ' mã hàng · Chưa import';
   document.getElementById('bcctStatus').textContent = note ? text + ' — ' + note : text;
   document.getElementById('bcctClear').style.display = n ? 'inline-block' : 'none';
 }
@@ -430,8 +315,6 @@ async function updateBcct(input) {
     dropResults();
     renderBcctStatus(note);
     okEl.textContent = '✅ Import BCCT thành công!\n' + files.map(f => f.name).join(', ') + ' — ' + note + '.';
-    document.getElementById('exportForm').style.display = 'flex';
-    showUnlock();
     okEl.style.display = 'block';
   } catch (e) {
     errEl.textContent = '❌ ' + e.message;
@@ -442,18 +325,15 @@ async function updateBcct(input) {
 }
 
 function clearBcct() {
-  if (!confirm('Xóa dữ liệu BCCT đang lưu trên máy này?')) return;
+  if (!confirm('Xóa dữ liệu BCCT đã import và dùng lại dữ liệu gốc?')) return;
   try { localStorage.removeItem(BCCT_STORE); } catch (e) {}
   bcctData = { updatedAt: null, items: [] };
-  document.getElementById('exportForm').style.display = 'none';
   document.getElementById('bcctSuccess').style.display = 'none';
   dropResults();
   renderBcctStatus();
-  showUnlock();
 }
 
 renderBcctStatus();
-initSharedBcct();
 
 // ── Parse INV ─────────────────────────────────────────────────────────────────
 function parseINV(wb) {
