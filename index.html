@@ -94,7 +94,7 @@
     </div>
     <input type="file" id="bcctInput" accept=".xlsx,.xls,.xlsm" style="display:none" multiple onchange="updateBcct(this)"/>
     <button class="bcct-btn" id="bcctBtn" onclick="document.getElementById('bcctInput').click()">⬆ Import Excel BCCT</button>
-    <button class="btn-clear" id="bcctClear" style="display:none" onclick="clearBcct()">✕ Xóa dữ liệu đã cập nhật</button>
+    <button class="btn-clear" id="bcctClear" style="display:none" onclick="clearBcct()">✕ Dùng lại dữ liệu gốc</button>
   </div>
   <div id="bcctSuccess" class="success-box" role="status" style="display:none"></div>
   <div class="upload-grid">
@@ -203,7 +203,7 @@ function resetAll() {
 });
 
 // ── BCCT cập nhật được ────────────────────────────────────────────────────────
-// BCCT (ở trên) là dữ liệu gốc. File BCCT upload thêm được lưu trong trình duyệt và được ưu tiên hơn.
+// BCCT (ở trên) là dữ liệu gốc, chỉ dùng khi chưa import. Đã import thì chỉ dùng file import mới nhất (lưu trong trình duyệt).
 const BCCT_STORE = 'bcctUpdates_v1';
 let bcctData = loadBcct();   // { updatedAt, items: [{ hs, name, type, date }] }
 
@@ -242,16 +242,15 @@ function parseBCCT(wb) {
   throw new Error('BCCT: Không tìm thấy cột "Mã HS" và "Tên hàng"\nSheets: ' + wb.SheetNames.join(', '));
 }
 
-// Tên hàng có trong file mới thì thay toàn bộ dòng cũ của tên đó; tên mới thì thêm; còn lại giữ nguyên
-function mergeBcct(oldItems, newItems) {
+// Gộp các dòng trùng (tên hàng + HS), giữ dòng được ưu tiên nhất
+function dedupeBcct(items) {
   const map = new Map();
-  newItems.forEach(it => {
+  items.forEach(it => {
     const k = normText(it.name) + '|' + it.hs;
     const cur = map.get(k);
     if (!cur || bcctRank(it, cur) <= 0) map.set(k, it);
   });
-  const imported = new Set(newItems.map(it => normText(it.name)));
-  return [...oldItems.filter(it => !imported.has(normText(it.name))), ...map.values()];
+  return [...map.values()];
 }
 
 // Mã hàng phải đứng trọn trong tên hàng: "... - <mã hàng>, 1 cuộn = ..."
@@ -267,17 +266,18 @@ function nameHasDesc(name, desc) {
 
 function findBcct(desc) {
   const d = normText(desc);
+  if (!bcctData.items.length) {
+    const base = BCCT[desc];
+    return base ? { hs: base.hs, name: base.name, hsList: [base.hs] } : null;
+  }
   const hits = d ? bcctData.items.filter(it => nameHasDesc(normText(it.name), d)).sort(bcctRank) : [];
-  if (hits.length) return { hs: hits[0].hs, name: hits[0].name, hsList: [...new Set(hits.map(h => h.hs))] };
-  const base = BCCT[desc];
-  return base ? { hs: base.hs, name: base.name, hsList: [base.hs] } : null;
+  return hits.length ? { hs: hits[0].hs, name: hits[0].name, hsList: [...new Set(hits.map(h => h.hs))] } : null;
 }
 
 function renderBcctStatus(note) {
   const n = bcctData.items.length;
-  let text = 'Dữ liệu gốc: ' + Object.keys(BCCT).length + ' mã hàng';
-  text += n ? ' · Đã cập nhật: ' + n.toLocaleString('vi-VN') + ' tên hàng (lần cuối ' + new Date(bcctData.updatedAt).toLocaleString('vi-VN') + ')'
-            : ' · Chưa cập nhật thêm';
+  const text = n ? 'Đang dùng dữ liệu đã import: ' + n.toLocaleString('vi-VN') + ' dòng (lúc ' + new Date(bcctData.updatedAt).toLocaleString('vi-VN') + ')'
+                 : 'Đang dùng dữ liệu gốc: ' + Object.keys(BCCT).length + ' mã hàng · Chưa import';
   document.getElementById('bcctStatus').textContent = note ? text + ' — ' + note : text;
   document.getElementById('bcctClear').style.display = n ? 'inline-block' : 'none';
 }
@@ -306,13 +306,11 @@ async function updateBcct(input) {
       const wb = XLSX.read(await f.arrayBuffer(), { type:'array' });
       incoming = incoming.concat(parseBCCT(wb));
     }
-    const oldNames = new Set(bcctData.items.map(it => normText(it.name)));
-    const newNames = [...new Set(incoming.map(it => normText(it.name)))];
-    const updated = newNames.filter(n => oldNames.has(n)).length;
-    const next = { updatedAt: Date.now(), items: mergeBcct(bcctData.items, incoming) };
-    let note = 'thêm ' + (newNames.length - updated).toLocaleString('vi-VN') + ' tên hàng mới, ghi đè ' + updated.toLocaleString('vi-VN') + ' tên hàng đã có';
+    if (!incoming.length) throw new Error('BCCT: File không có dòng hàng nào, giữ nguyên dữ liệu đang dùng');
+    const next = { updatedAt: Date.now(), items: dedupeBcct(incoming) };
+    let note = 'đã thay toàn bộ bằng ' + next.items.length.toLocaleString('vi-VN') + ' dòng từ file mới';
     try { localStorage.setItem(BCCT_STORE, JSON.stringify(next)); }
-    catch (e) { note = '⚠ không lưu được vào trình duyệt, tải lại trang sẽ mất'; }
+    catch (e) { note = '⚠ không lưu được vào trình duyệt, tải lại trang sẽ mất dữ liệu vừa import'; }
     bcctData = next;
     dropResults();
     renderBcctStatus(note);
@@ -327,7 +325,7 @@ async function updateBcct(input) {
 }
 
 function clearBcct() {
-  if (!confirm('Xóa toàn bộ dữ liệu BCCT đã cập nhật? (Dữ liệu gốc vẫn giữ nguyên)')) return;
+  if (!confirm('Xóa dữ liệu BCCT đã import và dùng lại dữ liệu gốc?')) return;
   try { localStorage.removeItem(BCCT_STORE); } catch (e) {}
   bcctData = { updatedAt: null, items: [] };
   document.getElementById('bcctSuccess').style.display = 'none';
