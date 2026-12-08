@@ -74,6 +74,7 @@
   .bcct-btn{padding:9px 16px;background:rgba(127,221,154,0.08);border:1px solid rgba(127,221,154,0.35);border-radius:8px;color:var(--green);font-size:12px;font-weight:700;cursor:pointer}
   .bcct-btn:disabled{opacity:0.4;cursor:wait}
   .bcct-bar .btn-clear{margin-top:0;padding:9px 12px}
+  .success-box{margin-bottom:16px;padding:14px 18px;background:rgba(127,221,154,0.1);border:1px solid rgba(127,221,154,0.45);border-radius:10px;color:var(--green);font-size:13px;font-weight:600;line-height:1.7;white-space:pre-wrap}
 </style>
 </head>
 <body>
@@ -95,6 +96,7 @@
     <button class="bcct-btn" id="bcctBtn" onclick="document.getElementById('bcctInput').click()">⬆ Import Excel BCCT</button>
     <button class="btn-clear" id="bcctClear" style="display:none" onclick="clearBcct()">✕ Xóa dữ liệu đã cập nhật</button>
   </div>
+  <div id="bcctSuccess" class="success-box" role="status" style="display:none"></div>
   <div class="upload-grid">
     <div class="drop-zone inv-zone" id="invZone" onclick="document.getElementById('invInput').click()">
       <input type="file" id="invInput" accept=".xlsx,.xls,.xlsm" style="display:none" multiple onchange="handleFile('inv',this)"/>
@@ -181,6 +183,7 @@ function resetAll() {
   document.getElementById('results').style.display = 'none';
   document.getElementById('results').innerHTML = '';
   document.getElementById('errorBox').style.display = 'none';
+  document.getElementById('bcctSuccess').style.display = 'none';
 }
 
 // Drag & Drop
@@ -239,15 +242,16 @@ function parseBCCT(wb) {
   throw new Error('BCCT: Không tìm thấy cột "Mã HS" và "Tên hàng"\nSheets: ' + wb.SheetNames.join(', '));
 }
 
-// Gộp theo (tên hàng + HS), giữ dòng được ưu tiên nhất
+// Tên hàng có trong file mới thì thay toàn bộ dòng cũ của tên đó; tên mới thì thêm; còn lại giữ nguyên
 function mergeBcct(oldItems, newItems) {
   const map = new Map();
-  [...oldItems, ...newItems].forEach(it => {
+  newItems.forEach(it => {
     const k = normText(it.name) + '|' + it.hs;
     const cur = map.get(k);
     if (!cur || bcctRank(it, cur) <= 0) map.set(k, it);
   });
-  return [...map.values()];
+  const imported = new Set(newItems.map(it => normText(it.name)));
+  return [...oldItems.filter(it => !imported.has(normText(it.name))), ...map.values()];
 }
 
 // Mã hàng phải đứng trọn trong tên hàng: "... - <mã hàng>, 1 cuộn = ..."
@@ -293,21 +297,27 @@ async function updateBcct(input) {
   const btn = document.getElementById('bcctBtn');
   errEl.style.display = 'none';
   btn.disabled = true;
+  const okEl = document.getElementById('bcctSuccess');
+  okEl.style.display = 'none';
   document.getElementById('bcctStatus').textContent = 'Đang đọc file BCCT…';
   try {
-    let items = bcctData.items;
+    let incoming = [];
     for (const f of files) {
       const wb = XLSX.read(await f.arrayBuffer(), { type:'array' });
-      items = mergeBcct(items, parseBCCT(wb));
+      incoming = incoming.concat(parseBCCT(wb));
     }
-    const added = items.length - bcctData.items.length;
-    const next = { updatedAt: Date.now(), items };
-    let note = 'thêm ' + added.toLocaleString('vi-VN') + ' tên hàng mới';
+    const oldNames = new Set(bcctData.items.map(it => normText(it.name)));
+    const newNames = [...new Set(incoming.map(it => normText(it.name)))];
+    const updated = newNames.filter(n => oldNames.has(n)).length;
+    const next = { updatedAt: Date.now(), items: mergeBcct(bcctData.items, incoming) };
+    let note = 'thêm ' + (newNames.length - updated).toLocaleString('vi-VN') + ' tên hàng mới, ghi đè ' + updated.toLocaleString('vi-VN') + ' tên hàng đã có';
     try { localStorage.setItem(BCCT_STORE, JSON.stringify(next)); }
     catch (e) { note = '⚠ không lưu được vào trình duyệt, tải lại trang sẽ mất'; }
     bcctData = next;
     dropResults();
     renderBcctStatus(note);
+    okEl.textContent = '✅ Import BCCT thành công!\n' + files.map(f => f.name).join(', ') + ' — ' + note + '.';
+    okEl.style.display = 'block';
   } catch (e) {
     errEl.textContent = '❌ ' + e.message;
     errEl.style.display = 'block';
@@ -320,6 +330,7 @@ function clearBcct() {
   if (!confirm('Xóa toàn bộ dữ liệu BCCT đã cập nhật? (Dữ liệu gốc vẫn giữ nguyên)')) return;
   try { localStorage.removeItem(BCCT_STORE); } catch (e) {}
   bcctData = { updatedAt: null, items: [] };
+  document.getElementById('bcctSuccess').style.display = 'none';
   dropResults();
   renderBcctStatus();
 }
