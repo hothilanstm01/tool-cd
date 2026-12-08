@@ -94,7 +94,7 @@
     </div>
     <input type="file" id="bcctInput" accept=".xlsx,.xls,.xlsm" style="display:none" multiple onchange="updateBcct(this)"/>
     <button class="bcct-btn" id="bcctBtn" onclick="document.getElementById('bcctInput').click()">⬆ Import Excel BCCT</button>
-    <button class="btn-clear" id="bcctClear" style="display:none" onclick="clearBcct()">✕ Dùng lại dữ liệu gốc</button>
+    <button class="btn-clear" id="bcctClear" style="display:none" onclick="clearBcct()">✕ Bỏ bản import trên máy này</button>
   </div>
   <div id="bcctSuccess" class="success-box" role="status" style="display:none"></div>
   <div class="upload-grid">
@@ -203,9 +203,14 @@ function resetAll() {
 });
 
 // ── BCCT cập nhật được ────────────────────────────────────────────────────────
-// BCCT (ở trên) là dữ liệu gốc, chỉ dùng khi chưa import. Đã import thì chỉ dùng file import mới nhất (lưu trong trình duyệt).
+// BCCT (ở trên) là dữ liệu gốc, chỉ dùng khi chưa có dữ liệu import.
+// Dữ liệu import có 2 nguồn, bản nào mới hơn thì dùng:
+//   - bcct.json đặt cạnh index.html: dùng chung cho mọi máy
+//   - bản import trên máy này (lưu trong trình duyệt)
 const BCCT_STORE = 'bcctUpdates_v1';
+const BCCT_FILE = 'bcct.json';
 let bcctData = loadBcct();   // { updatedAt, items: [{ hs, name, type, date }] }
+let sharedBcct = null;       // nội dung bcct.json, nếu có
 
 function loadBcct() {
   try {
@@ -213,6 +218,37 @@ function loadBcct() {
     if (d && Array.isArray(d.items)) return d;
   } catch (e) {}
   return { updatedAt: null, items: [] };
+}
+
+// Trả về null khi không có file hoặc mở trang trực tiếp từ máy (file://)
+async function loadSharedBcct() {
+  try {
+    const res = await fetch(BCCT_FILE, { cache: 'no-store' });
+    if (!res.ok) return null;
+    const d = await res.json();
+    if (!d || !Number(d.updatedAt) || !Array.isArray(d.items)) return null;
+    const items = d.items.filter(it => it && typeof it.hs === 'string' && typeof it.name === 'string');
+    return items.length ? { updatedAt: Number(d.updatedAt), items } : null;
+  } catch (e) { return null; }
+}
+
+async function initSharedBcct() {
+  sharedBcct = await loadSharedBcct();
+  if (sharedBcct && sharedBcct.updatedAt > (bcctData.updatedAt || 0)) {
+    bcctData = sharedBcct;
+    dropResults();
+  }
+  renderBcctStatus();
+}
+
+function downloadBcctJson(data) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+  a.download = BCCT_FILE;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 function normText(s) { return String(s).normalize('NFC').toUpperCase().replace(/\s+/g, ' ').trim(); }
@@ -276,10 +312,12 @@ function findBcct(desc) {
 
 function renderBcctStatus(note) {
   const n = bcctData.items.length;
-  const text = n ? 'Đang dùng dữ liệu đã import: ' + n.toLocaleString('vi-VN') + ' dòng (lúc ' + new Date(bcctData.updatedAt).toLocaleString('vi-VN') + ')'
-                 : 'Đang dùng dữ liệu gốc: ' + Object.keys(BCCT).length + ' mã hàng · Chưa import';
+  const shared = n > 0 && !!sharedBcct && bcctData.updatedAt === sharedBcct.updatedAt;
+  const text = !n ? 'Đang dùng dữ liệu gốc: ' + Object.keys(BCCT).length + ' mã hàng · Chưa import'
+    : 'Đang dùng ' + (shared ? 'dữ liệu chung (bcct.json)' : 'dữ liệu import trên máy này') + ': '
+      + n.toLocaleString('vi-VN') + ' dòng (cập nhật ' + new Date(bcctData.updatedAt).toLocaleString('vi-VN') + ')';
   document.getElementById('bcctStatus').textContent = note ? text + ' — ' + note : text;
-  document.getElementById('bcctClear').style.display = n ? 'inline-block' : 'none';
+  document.getElementById('bcctClear').style.display = n && !shared ? 'inline-block' : 'none';
 }
 
 // Kết quả cũ tính theo BCCT cũ nên phải ẩn đi
@@ -314,7 +352,8 @@ async function updateBcct(input) {
     bcctData = next;
     dropResults();
     renderBcctStatus(note);
-    okEl.textContent = '✅ Import BCCT thành công!\n' + files.map(f => f.name).join(', ') + ' — ' + note + '.';
+    okEl.textContent = '✅ Import BCCT thành công!\n' + files.map(f => f.name).join(', ') + ' — ' + note + '.\n📄 Đã tải về file bcct.json. Muốn máy khác cũng có: đưa file này lên GitHub, đặt cạnh index.html.';
+    downloadBcctJson(next);
     okEl.style.display = 'block';
   } catch (e) {
     errEl.textContent = '❌ ' + e.message;
@@ -325,15 +364,16 @@ async function updateBcct(input) {
 }
 
 function clearBcct() {
-  if (!confirm('Xóa dữ liệu BCCT đã import và dùng lại dữ liệu gốc?')) return;
+  if (!confirm('Bỏ dữ liệu BCCT đã import trên máy này?')) return;
   try { localStorage.removeItem(BCCT_STORE); } catch (e) {}
-  bcctData = { updatedAt: null, items: [] };
+  bcctData = sharedBcct || { updatedAt: null, items: [] };
   document.getElementById('bcctSuccess').style.display = 'none';
   dropResults();
   renderBcctStatus();
 }
 
 renderBcctStatus();
+initSharedBcct();
 
 // ── Parse INV ─────────────────────────────────────────────────────────────────
 function parseINV(wb) {
