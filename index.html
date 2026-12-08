@@ -67,6 +67,13 @@
   .error-box{background:rgba(255,80,80,0.08);border:1px solid rgba(255,80,80,0.3);border-radius:10px;padding:14px 18px;color:#ff9090;font-family:'JetBrains Mono',monospace;font-size:11px;margin-top:16px;white-space:pre-wrap;line-height:1.8}
   .warn-box{margin-bottom:12px;padding:12px 16px;background:rgba(240,192,96,0.07);border:1px solid rgba(240,192,96,0.25);border-radius:8px;font-family:'JetBrains Mono',monospace;font-size:11px;color:#c09040;line-height:1.8;white-space:pre-wrap}
   .debug-box{margin-bottom:12px;padding:12px 16px;background:rgba(124,111,247,0.06);border:1px solid rgba(124,111,247,0.2);border-radius:8px;font-family:'JetBrains Mono',monospace;font-size:10px;color:#8880cc;line-height:1.8;white-space:pre-wrap}
+  .bcct-bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px;padding:14px 18px;background:var(--bg3);border:1px solid var(--border);border-radius:12px}
+  .bcct-info{flex:1;min-width:220px}
+  .bcct-title{font-size:13px;font-weight:700;color:var(--green);margin-bottom:3px}
+  .bcct-status{font-size:11px;color:#8888aa;line-height:1.6}
+  .bcct-btn{padding:9px 16px;background:rgba(127,221,154,0.08);border:1px solid rgba(127,221,154,0.35);border-radius:8px;color:var(--green);font-size:12px;font-weight:700;cursor:pointer}
+  .bcct-btn:disabled{opacity:0.4;cursor:wait}
+  .bcct-bar .btn-clear{margin-top:0;padding:9px 12px}
 </style>
 </head>
 <body>
@@ -79,6 +86,15 @@
   <div style="margin-left:auto;font-size:11px;color:#555577;font-family:'JetBrains Mono',monospace">© 2026 hothilan01. All rights reserved.</div>
 </header>
 <div class="container">
+  <div class="bcct-bar">
+    <div class="bcct-info">
+      <div class="bcct-title">📚 DỮ LIỆU BCCT</div>
+      <div class="bcct-status" id="bcctStatus"></div>
+    </div>
+    <input type="file" id="bcctInput" accept=".xlsx,.xls,.xlsm" style="display:none" multiple onchange="updateBcct(this)"/>
+    <button class="bcct-btn" id="bcctBtn" onclick="document.getElementById('bcctInput').click()">⬆ Import Excel BCCT</button>
+    <button class="btn-clear" id="bcctClear" style="display:none" onclick="clearBcct()">✕ Xóa dữ liệu đã cập nhật</button>
+  </div>
   <div class="upload-grid">
     <div class="drop-zone inv-zone" id="invZone" onclick="document.getElementById('invInput').click()">
       <input type="file" id="invInput" accept=".xlsx,.xls,.xlsm" style="display:none" multiple onchange="handleFile('inv',this)"/>
@@ -182,6 +198,133 @@ function resetAll() {
     handleFile(type, document.getElementById(inputId));
   });
 });
+
+// ── BCCT cập nhật được ────────────────────────────────────────────────────────
+// BCCT (ở trên) là dữ liệu gốc. File BCCT upload thêm được lưu trong trình duyệt và được ưu tiên hơn.
+const BCCT_STORE = 'bcctUpdates_v1';
+let bcctData = loadBcct();   // { updatedAt, items: [{ hs, name, type, date }] }
+
+function loadBcct() {
+  try {
+    const d = JSON.parse(localStorage.getItem(BCCT_STORE));
+    if (d && Array.isArray(d.items)) return d;
+  } catch (e) {}
+  return { updatedAt: null, items: [] };
+}
+
+function normText(s) { return String(s).normalize('NFC').toUpperCase().replace(/\s+/g, ' ').trim(); }
+
+// Ưu tiên tờ khai xuất B11, sau đó đến ngày đăng ký mới nhất
+function bcctRank(a, b) { return ((b.type === 'B11') - (a.type === 'B11')) || (b.date - a.date); }
+
+function parseBCCT(wb) {
+  for (const sn of wb.SheetNames) {
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header:1, defval:null });
+    for (let hi = 0; hi < Math.min(rows.length, 60); hi++) {
+      const heads = Array.from(rows[hi] || [], c => c != null ? normText(c) : '');
+      const col = label => heads.indexOf(normText(label));
+      const iHs = col('Mã HS'), iName = col('Tên hàng');
+      if (iHs < 0 || iName < 0) continue;
+      const iType = col('Mã loại hình'), iDate = col('Ngày ĐK');
+      const items = [];
+      for (let i = hi+1; i < rows.length; i++) {
+        const r = rows[i]; if (!r) continue;
+        const hs = String(r[iHs] ?? '').trim(), name = String(r[iName] ?? '').replace(/#&(VN|CN)/g, '').trim();
+        if (!hs || !name) continue;
+        items.push({ hs, name, type: String(r[iType] ?? '').trim(), date: Number(r[iDate]) || 0 });
+      }
+      return items;
+    }
+  }
+  throw new Error('BCCT: Không tìm thấy cột "Mã HS" và "Tên hàng"\nSheets: ' + wb.SheetNames.join(', '));
+}
+
+// Gộp theo (tên hàng + HS), giữ dòng được ưu tiên nhất
+function mergeBcct(oldItems, newItems) {
+  const map = new Map();
+  [...oldItems, ...newItems].forEach(it => {
+    const k = normText(it.name) + '|' + it.hs;
+    const cur = map.get(k);
+    if (!cur || bcctRank(it, cur) <= 0) map.set(k, it);
+  });
+  return [...map.values()];
+}
+
+// Mã hàng phải đứng trọn trong tên hàng: "... - <mã hàng>, 1 cuộn = ..."
+function nameHasDesc(name, desc) {
+  for (let i = name.indexOf(desc); i >= 0; i = name.indexOf(desc, i+1)) {
+    const before = name.slice(0, i), after = name.slice(i + desc.length);
+    const startOk = before === '' || /(-|:) ?$/.test(before) && !/(^|[ ,.])[A-Z]-$/.test(before);
+    const endOk = /^ ?($|,|;|#|\.(?!\d))/.test(after);
+    if (startOk && endOk) return true;
+  }
+  return false;
+}
+
+function findBcct(desc) {
+  const d = normText(desc);
+  const hits = d ? bcctData.items.filter(it => nameHasDesc(normText(it.name), d)).sort(bcctRank) : [];
+  if (hits.length) return { hs: hits[0].hs, name: hits[0].name, hsList: [...new Set(hits.map(h => h.hs))] };
+  const base = BCCT[desc];
+  return base ? { hs: base.hs, name: base.name, hsList: [base.hs] } : null;
+}
+
+function renderBcctStatus(note) {
+  const n = bcctData.items.length;
+  let text = 'Dữ liệu gốc: ' + Object.keys(BCCT).length + ' mã hàng';
+  text += n ? ' · Đã cập nhật: ' + n.toLocaleString('vi-VN') + ' tên hàng (lần cuối ' + new Date(bcctData.updatedAt).toLocaleString('vi-VN') + ')'
+            : ' · Chưa cập nhật thêm';
+  document.getElementById('bcctStatus').textContent = note ? text + ' — ' + note : text;
+  document.getElementById('bcctClear').style.display = n ? 'inline-block' : 'none';
+}
+
+// Kết quả cũ tính theo BCCT cũ nên phải ẩn đi
+function dropResults() {
+  lastResult = null;
+  document.getElementById('results').style.display = 'none';
+  document.getElementById('results').innerHTML = '';
+}
+
+async function updateBcct(input) {
+  const files = Array.from(input.files);
+  input.value = '';
+  if (!files.length) return;
+  const errEl = document.getElementById('errorBox');
+  const btn = document.getElementById('bcctBtn');
+  errEl.style.display = 'none';
+  btn.disabled = true;
+  document.getElementById('bcctStatus').textContent = 'Đang đọc file BCCT…';
+  try {
+    let items = bcctData.items;
+    for (const f of files) {
+      const wb = XLSX.read(await f.arrayBuffer(), { type:'array' });
+      items = mergeBcct(items, parseBCCT(wb));
+    }
+    const added = items.length - bcctData.items.length;
+    const next = { updatedAt: Date.now(), items };
+    let note = 'thêm ' + added.toLocaleString('vi-VN') + ' tên hàng mới';
+    try { localStorage.setItem(BCCT_STORE, JSON.stringify(next)); }
+    catch (e) { note = '⚠ không lưu được vào trình duyệt, tải lại trang sẽ mất'; }
+    bcctData = next;
+    dropResults();
+    renderBcctStatus(note);
+  } catch (e) {
+    errEl.textContent = '❌ ' + e.message;
+    errEl.style.display = 'block';
+    renderBcctStatus();
+  }
+  btn.disabled = false;
+}
+
+function clearBcct() {
+  if (!confirm('Xóa toàn bộ dữ liệu BCCT đã cập nhật? (Dữ liệu gốc vẫn giữ nguyên)')) return;
+  try { localStorage.removeItem(BCCT_STORE); } catch (e) {}
+  bcctData = { updatedAt: null, items: [] };
+  dropResults();
+  renderBcctStatus();
+}
+
+renderBcctStatus();
 
 // ── Parse INV ─────────────────────────────────────────────────────────────────
 function parseINV(wb) {
@@ -386,14 +529,15 @@ function computeOutput(invResult, pklResult) {
     const parts     = key1.split('@');
     const desc      = parts[0].trim();
     const unitPrice = parseFloat(parts[1]) || 0;
-    const bcct      = BCCT[desc];
+    const bcct      = findBcct(desc);
     return {
       key1, desc, unitPrice,
       hsCode:    bcct ? bcct.hs  : '',
       tenHang:   bcct ? bcct.name.replace(/#&VN/g,'').replace(/#&CN/g,'').trim() : '',
       qty:       agg.qty,
       netWeight: agg.nw,
-      hasBcct:   !!bcct
+      hasBcct:   !!bcct,
+      hsList:    bcct ? bcct.hsList : []
     };
   });
 
@@ -506,9 +650,12 @@ async function processFiles() {
 ${output.debug.join('\n')}</div>`;
     const warnHtml  = missingBcct.length ? `<div class="warn-box">⚠ ${missingBcct.length} mặt hàng chưa có trong BCCT:\n${missingBcct.map(r=>'• '+r.desc).join('\n')}</div>` : '';
 
+    const multiHs = rows.filter(r => r.hsList.length > 1);
+    const multiHsHtml = multiHs.length ? `<div class="warn-box">⚠ ${multiHs.length} mặt hàng có nhiều HS Code trong BCCT, hãy kiểm tra lại:\n${multiHs.map(r=>'• '+esc(r.desc)+' — đang dùng '+esc(r.hsCode)+' (có: '+esc(r.hsList.join(', '))+')').join('\n')}</div>` : '';
+
     const tableRows = rows.map(r => `<tr>
       <td class="td-desc">${esc(r.desc)}</td>
-      <td class="td-hs">${r.hsCode||'<span class="td-none">—</span>'}</td>
+      <td class="td-hs">${esc(r.hsCode)||'<span class="td-none">—</span>'}</td>
       <td class="td-num">${r.qty.toLocaleString()}</td>
       <td class="td-num">${r.netWeight.toFixed(3)}</td>
       <td style="color:#88bbff;font-family:'JetBrains Mono',monospace;font-size:11px">KGM</td>
@@ -516,7 +663,7 @@ ${output.debug.join('\n')}</div>`;
       <td class="td-trj">${(r.qty*r.unitPrice).toLocaleString('vi-VN')}</td>
     </tr>`).join('');
 
-    resEl.innerHTML = statsHtml + debugHtml + warnHtml + `
+    resEl.innerHTML = statsHtml + debugHtml + warnHtml + multiHsHtml + `
       <button class="btn-export" onclick="exportExcel()">⬇ &nbsp;EXPORT EXCEL &nbsp;(book.xlsx)</button>
       <div class="table-wrap"><div class="table-scroll"><table>
         <thead><tr>
